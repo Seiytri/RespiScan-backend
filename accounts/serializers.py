@@ -1,5 +1,9 @@
+from copy import copy
+
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from storage.service import get_signed_url
 
 User = get_user_model()
@@ -47,15 +51,26 @@ class EmployeeSerializer(serializers.ModelSerializer):
                 return None
         return None
 
+    def validate(self, attrs):
+        if self.instance is None and 'password' not in attrs:
+            raise serializers.ValidationError({'password': 'This field is required.'})
+        if 'password' in attrs:
+            user = copy(self.instance) if self.instance is not None else User()
+            for field, value in attrs.items():
+                if field != 'password':
+                    setattr(user, field, value)
+            try:
+                validate_password(attrs['password'], user)
+            except ValidationError as exc:
+                raise serializers.ValidationError({'password': exc.messages}) from exc
+        return attrs
+
     def create(self, validated_data):
-        password = validated_data.pop('password', None)
+        password = validated_data.pop('password')
         user = User(**validated_data)
         if user.role == 'admin':
             user.is_staff = True
-        if password:
-            user.set_password(password)
-        else:
-            user.set_password('RespiScan2026!')  # default temp password
+        user.set_password(password)
         user.save()
         return user
 
