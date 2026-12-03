@@ -1,6 +1,6 @@
 from rest_framework import views, status
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAuthenticated, BasePermission
 from rest_framework.parsers import MultiPartParser
 import uuid
 
@@ -9,13 +9,18 @@ from storage.service import upload_file
 from .tasks import process_scan_task
 from audit.service import log_action
 
+class CanRunDiagnosis(BasePermission):
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and request.user.role == 'radiologist' and not request.user.is_admin
+
+
 class ScanUploadView(views.APIView):
     """
     Handles chest X-ray uploads.
     Saves the file to Supabase, creates the database records,
     and dispatches a Celery task to run the inference model asynchronously.
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [CanRunDiagnosis]
     parser_classes = [MultiPartParser]
 
     def post(self, request):
@@ -81,6 +86,36 @@ class ScanResultView(views.APIView):
     """
     permission_classes = [IsAuthenticated]
 
+    def delete(self, request, scan_id):
+        from django.db import transaction
+        from django.shortcuts import get_object_or_404
+        from patients.models import Patient
+
+        if not request.user.is_admin:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        with transaction.atomic():
+            scan = get_object_or_404(Scan, pk=scan_id)
+            patient = Patient.objects.select_for_update().get(pk=scan.patient_id)
+            scan.delete()
+            latest = patient.scans.filter(diagnosis__detection_result__in=["Positive", "Negative"]).select_related("diagnosis").order_by("-upload_timestamp").first()
+            patient.last_scan_date = latest.upload_timestamp if latest else None
+            patient.status = latest.diagnosis.detection_result if latest else "Pending"
+            patient.save(update_fields=["last_scan_date", "status", "updated_at"])
+            log_action(user=request.user, action="scan_deleted", target_object=f"Scan:{scan_id}")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def patch(self, request, scan_id):
+        from django.shortcuts import get_object_or_404
+        if request.user.role != "radiologist" and not request.user.is_admin:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        notes = request.data.get("radiologist_notes")
+        if not isinstance(notes, str):
+            return Response({"detail": "Radiologist notes must be text."}, status=400)
+        diagnosis = get_object_or_404(Diagnosis, scan_id=scan_id)
+        diagnosis.radiologist_notes = notes
+        diagnosis.save(update_fields=["radiologist_notes", "updated_at"])
+        return Response({"radiologist_notes": notes})
+
     def get(self, request, scan_id):
         try:
             scan = Scan.objects.get(id=scan_id)
@@ -144,14 +179,13 @@ class ScanListView(generics.ListAPIView):
 
 
 from django.http import HttpResponseRedirect, Http404
-from rest_framework.permissions import AllowAny
 
 class ScanImageView(views.APIView):
     """
     Direct asynchronous image proxy/redirect for a scan's original image.
     Redirects to Supabase signed URL and caches for high performance.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, scan_id):
         try:
@@ -164,7 +198,7 @@ class ScanImageView(views.APIView):
         if not url:
             raise Http404("Image could not be retrieved")
         response = HttpResponseRedirect(url)
-        response['Cache-Control'] = 'public, max-age=3600'
+        response['Cache-Control'] = 'private, no-store'
         return response
 
 
@@ -173,7 +207,7 @@ class ScanHeatmapView(views.APIView):
     Direct asynchronous image proxy/redirect for a scan's Grad-CAM heatmap.
     Redirects to Supabase signed URL and caches for high performance.
     """
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, scan_id):
         try:
@@ -186,5 +220,5 @@ class ScanHeatmapView(views.APIView):
         if not url:
             raise Http404("Heatmap could not be retrieved")
         response = HttpResponseRedirect(url)
-        response['Cache-Control'] = 'public, max-age=3600'
+        response['Cache-Control'] = 'private, no-store'
         return response

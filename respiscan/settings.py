@@ -82,8 +82,19 @@ WSGI_APPLICATION = 'respiscan.wsgi.application'
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
 DATABASES = {
-    'default': env.db('DATABASE_URL', default=f'sqlite:///{BASE_DIR}/db.sqlite3')
+    'default': env.db('DATABASE_URL')
 }
+
+
+if not DEBUG:
+    from django.core.exceptions import ImproperlyConfigured
+
+    database = DATABASES["default"]
+    if (database["ENGINE"] != "django.db.backends.postgresql"
+            or database["HOST"] != env("RESPISCAN_DB_HOST")
+            or database["NAME"] != env("RESPISCAN_DB_NAME")
+            or database.get("OPTIONS", {}).get("sslmode") not in ("require", "verify-ca", "verify-full")):
+        raise ImproperlyConfigured("Production requires the configured RespiScan Postgres database over TLS.")
 
 
 # Password validation

@@ -53,8 +53,8 @@ class PatientHistoryTestCase(TestCase):
         self.assertEqual(response.data['total_scans'], 1)
         self.assertEqual(len(response.data['scans']), 1)
         self.assertEqual(response.data['scans'][0]['status'], 'Positive')
-        self.assertEqual(response.data['scans'][0]['original_image_url'], 'https://fake-supabase/signed.png')
-        self.assertEqual(response.data['scans'][0]['heatmap_image_url'], 'https://fake-supabase/signed.png')
+        self.assertEqual(response.data['scans'][0]['original_image_url'], f'/api/diagnostics/scans/{self.scan1.pk}/image/')
+        self.assertEqual(response.data['scans'][0]['heatmap_image_url'], f'/api/diagnostics/scans/{self.scan1.pk}/heatmap/')
         self.assertEqual(response.headers.get('Cache-Control'), 'no-store, no-cache, must-revalidate, private')
 
         # Verify audit log

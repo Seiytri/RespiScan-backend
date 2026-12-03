@@ -4,9 +4,10 @@ from django.contrib.auth.models import AbstractUser
 class User(AbstractUser):
     ROLE_CHOICES = (
         ('admin', 'Administrator'),
-        ('employee', 'Employee'),
+        ('staff', 'Staff'),
+        ('radiologist', 'Radiologist'),
     )
-    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='employee')
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='staff')
     title = models.CharField(max_length=100, blank=True, help_text='e.g., Radiologic Technologist, Pulmonologist')
     department = models.CharField(max_length=100, blank=True)
     license_number = models.CharField(max_length=50, blank=True, help_text='PRC License Number')

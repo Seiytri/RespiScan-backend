@@ -2,7 +2,7 @@ from rest_framework import viewsets, filters, status, pagination
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters import rest_framework as django_filters
 from storage.service import get_signed_url
@@ -62,8 +62,21 @@ class PatientViewSet(viewsets.ModelViewSet):
         return super().get_object()
 
     def perform_destroy(self, instance):
+        if not self.request.user.is_admin:
+            raise PermissionDenied('Only an administrator may delete a patient profile.')
         instance.is_active = False
         instance.save()
+
+    @action(detail=True, methods=["get"])
+    def export(self, request, pk=None):
+        from django.http import HttpResponse
+        from reports.services import generate_patient_record
+
+        patient = self.get_object()
+        response = HttpResponse(generate_patient_record(patient), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="patient-{patient.pk}.pdf"'
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     @action(detail=True, methods=['get'], url_path='history')
     def history(self, request, pk=None):

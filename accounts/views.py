@@ -81,9 +81,9 @@ class LoginView(views.APIView):
             # verify the authenticated user actually has that role.
             requested_role = serializer.validated_data.get('role')
             if requested_role:
-                user_role = 'admin' if user.is_admin else 'employee'
+                user_role = 'admin' if user.is_admin else user.role
                 if user_role != requested_role:
-                    role_label = 'Administrator' if requested_role == 'admin' else 'Employee'
+                    role_label = dict(User.ROLE_CHOICES)[requested_role]
                     return Response(
                         {'error': f'This account is not registered as an {role_label}.'},
                         status=status.HTTP_403_FORBIDDEN,
@@ -339,13 +339,13 @@ class TOTPConfirmView(views.APIView):
 # Employee management (Admin only)
 # ---------------------------------------------------------------------------
 
-class IsAdminOrStaff(BasePermission):
-    """Allows access to users who have admin role or is_staff flag."""
+class IsAccountAdmin(BasePermission):
+    """Require an application administrator."""
     def has_permission(self, request, view):
         return bool(
             request.user and
             request.user.is_authenticated and
-            (request.user.is_staff or getattr(request.user, 'role', '') == 'admin' or request.user.is_superuser)
+            request.user.is_admin
         )
 
 
@@ -356,10 +356,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
     """
     serializer_class = EmployeeSerializer
 
-    def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
-            return [IsAuthenticated()]
-        return [IsAuthenticated(), IsAdminOrStaff()]
+    permission_classes = [IsAuthenticated, IsAccountAdmin]
 
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['username', 'first_name', 'last_name', 'email', 'department']

@@ -156,3 +156,50 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
 
     buffer.seek(0)
     return buffer.read()
+
+
+def generate_patient_record(patient):
+    from xml.sax.saxutils import escape
+    from django.utils import timezone
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+
+    stream = io.BytesIO()
+    doc = SimpleDocTemplate(stream, pagesize=letter, title="Patient record",
+                            topMargin=64, bottomMargin=54)
+    styles = getSampleStyleSheet()
+    styles["Heading2"].textColor = colors.HexColor("#0f766e")
+    body = [Paragraph("Patient record", styles["Title"])]
+
+    def field(label, value):
+        if value is not None and value != "":
+            body.append(Paragraph(f"<b>{label}</b> &nbsp; {escape(str(value))}", styles["BodyText"]))
+
+    body.append(Paragraph("Patient information", styles["Heading2"]))
+    for label, value in [("Name", patient.name), ("Patient ID", patient.patient_id),
+                         ("Age", patient.age), ("Gender", patient.gender),
+                         ("Referring physician", patient.referring_physician),
+                         ("Chief complaint", patient.chief_complaint)]:
+        field(label, value)
+    body.append(Paragraph("Chest X-ray history", styles["Heading2"]))
+    for scan in patient.scans.select_related("diagnosis").order_by("-upload_timestamp"):
+        body.append(Paragraph(f"Scan {scan.pk} &nbsp; {scan.upload_timestamp.date()}", styles["Heading3"]))
+        field("Image", scan.original_filename)
+        diagnosis = getattr(scan, "diagnosis", None)
+        field("AI result", diagnosis.detection_result if diagnosis else "No result recorded")
+        if diagnosis:
+            field("Radiologist notes", diagnosis.radiologist_notes)
+    if not patient.scans.exists():
+        body.append(Paragraph("No X-rays recorded.", styles["BodyText"]))
+
+    def page(canvas, document):
+        canvas.setFillColor(colors.HexColor("#115e59"))
+        canvas.setFont("Helvetica-Bold", 12)
+        canvas.drawString(72, 752, "RespiScan")
+        canvas.setFont("Helvetica", 9)
+        canvas.drawRightString(540, 752, f"Exported {timezone.localdate().isoformat()}")
+        canvas.drawString(72, 32, "Confidential patient record")
+        canvas.drawRightString(540, 32, f"Page {document.page}")
+
+    doc.build(body, onFirstPage=page, onLaterPages=page)
+    return stream.getvalue()

@@ -14,7 +14,7 @@ class ScanUploadTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
             username='testuser', 
-            password='testpassword'
+            password='testpassword', role='radiologist'
         )
         self.patient = Patient.objects.create(
             patient_id='P123',

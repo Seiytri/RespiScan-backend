@@ -65,7 +65,7 @@ class EmployeeSerializer(serializers.ModelSerializer):
             setattr(instance, attr, value)
         if instance.role == 'admin':
             instance.is_staff = True
-        elif instance.role == 'employee' and not instance.is_superuser:
+        elif not instance.is_superuser:
             instance.is_staff = False
         if password:
             instance.set_password(password)
@@ -84,7 +84,7 @@ class SignupSerializer(serializers.ModelSerializer):
             username=validated_data['username'],
             email=validated_data.get('email', ''),
             password=validated_data['password'],
-            role='employee',  # Always default — admin accounts via Django admin or admin-only endpoints only
+            role='staff',  # Always default — admin accounts via Django admin or admin-only endpoints only
             first_name=validated_data.get('first_name', ''),
             last_name=validated_data.get('last_name', '')
         )
@@ -96,7 +96,7 @@ class LoginSerializer(serializers.Serializer):
     username = serializers.CharField()
     password = serializers.CharField(write_only=True)
     role = serializers.ChoiceField(
-        choices=['admin', 'employee'],
+        choices=User.ROLE_CHOICES,
         required=False,
         allow_null=True,
         help_text="Optional: if provided, the backend will reject login if the user's role does not match."
