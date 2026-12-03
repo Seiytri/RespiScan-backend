@@ -223,7 +223,7 @@ class AnalyticsView(APIView):
 
 from .models import SystemSettings
 from rest_framework import serializers
-from rest_framework.permissions import IsAdminUser
+from accounts.permissions import IsAccountAdmin
 
 class SystemSettingsSerializer(serializers.ModelSerializer):
     class Meta:
@@ -231,7 +231,7 @@ class SystemSettingsSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 class SystemSettingsView(APIView):
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAccountAdmin]
 
     def get(self, request):
         settings = SystemSettings.get_settings()

@@ -4,9 +4,10 @@ from django.http import JsonResponse
 from rest_framework import status, views, viewsets, filters
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser, BasePermission
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
+from .permissions import IsAccountAdmin
 from .serializers import UserSerializer, LoginSerializer, SignupSerializer, EmployeeSerializer
 from .totp_serializers import TOTPVerifySerializer
 from audit.service import log_action
@@ -338,16 +339,6 @@ class TOTPConfirmView(views.APIView):
 # ---------------------------------------------------------------------------
 # Employee management (Admin only)
 # ---------------------------------------------------------------------------
-
-class IsAccountAdmin(BasePermission):
-    """Require an application administrator."""
-    def has_permission(self, request, view):
-        return bool(
-            request.user and
-            request.user.is_authenticated and
-            request.user.is_admin
-        )
-
 
 class EmployeeViewSet(viewsets.ModelViewSet):
     """
