@@ -144,3 +144,96 @@ class ScanUploadTestCase(TestCase):
         mock_get_signed_url.assert_any_call("respiscan-scans", scan.image_path)
         mock_get_signed_url.assert_any_call("respiscan-scans", 'scans/1/fake_heatmap.png')
 
+
+
+class PatientScanAccessTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="reader", role="radiologist")
+        self.client.force_login(self.user)
+        self.patient = Patient.objects.create(patient_id="P100", name="Patient", age=30, gender="Female")
+        self.scan = Scan.objects.create(patient=self.patient, file_size=10, image_path="scan.png")
+        self.diagnosis = Diagnosis.objects.create(scan=self.scan, gradcam_image_path="heatmap.png")
+
+    def deactivate(self):
+        Patient.objects.filter(pk=self.patient.pk).update(is_active=False)
+
+    @patch("diagnostics.views.get_signed_url", return_value="https://example.invalid/image")
+    def test_patient_deactivation_removes_scan_from_read_endpoints(self, sign):
+        endpoints = [
+            (reverse("scan-result", args=[self.scan.pk]), 200),
+            (reverse("scan-export", args=[self.scan.pk]), 200),
+            (reverse("scan-image", args=[self.scan.pk]), 302),
+            (reverse("scan-heatmap", args=[self.scan.pk]), 302),
+            (reverse("patient-export", args=[self.patient.pk]), 200),
+            (reverse("patient-history", args=[self.patient.pk]), 200),
+        ]
+        listing = reverse("scan-list")
+        self.assertEqual(self.client.get(listing).data["count"], 1)
+        for url, active_status in endpoints:
+            with self.subTest(active_url=url):
+                self.assertEqual(self.client.get(url).status_code, active_status)
+        self.deactivate()
+        sign.reset_mock()
+        for url, _ in endpoints:
+            with self.subTest(inactive_url=url):
+                self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(listing).data["count"], 0)
+        sign.assert_not_called()
+
+    @patch("diagnostics.views.process_scan_task.delay")
+    @patch("diagnostics.views.upload_file")
+    def test_upload_requires_an_active_patient_before_storing_or_queuing(self, upload, queue):
+        self.deactivate()
+        for patient_id in [self.patient.pk, self.patient.pk + 1, "invalid"]:
+            with self.subTest(patient_id=patient_id):
+                file = SimpleUploadedFile("scan.png", b"image", content_type="image/png")
+                response = self.client.post(reverse("scan-upload"), {"file": file, "patient_id": patient_id})
+                self.assertEqual(response.status_code, 404)
+        upload.assert_not_called()
+        queue.assert_not_called()
+        self.assertEqual(Scan.objects.count(), 1)
+
+    def test_notes_and_deletion_require_an_active_patient(self):
+        url = reverse("scan-result", args=[self.scan.pk])
+
+        def patch_notes(value):
+            return self.client.patch(url, {"radiologist_notes": value}, content_type="application/json")
+
+        self.assertEqual(patch_notes("preserved").status_code, 200)
+        self.deactivate()
+        self.assertEqual(patch_notes("replacement").status_code, 404)
+        self.client.force_login(User.objects.create_user(username="admin", role="admin"))
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        self.diagnosis.refresh_from_db()
+        self.assertEqual(self.diagnosis.radiologist_notes, "preserved")
+        Patient.objects.filter(pk=self.patient.pk).update(is_active=True)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
+    @patch("diagnostics.tasks.get_signed_url", return_value=None)
+    def test_queued_work_for_a_deactivated_patient_skips_image_download(self, sign):
+        self.deactivate()
+        process_scan_task(self.scan.pk)
+        sign.assert_not_called()
+
+    @patch("diagnostics.tasks.get_signed_url", return_value="https://example.invalid/image")
+    @patch("diagnostics.tasks.requests.get")
+    @patch("diagnostics.tasks.upload_file")
+    def test_deactivation_during_inference_preserves_existing_records(self, upload, fetch, sign):
+        for failed in [False, True]:
+            with self.subTest(inference_failed=failed):
+                Patient.objects.filter(pk=self.patient.pk).update(is_active=True)
+
+                def finish_inference(image):
+                    self.deactivate()
+                    if failed:
+                        raise RuntimeError("inference service unavailable")
+                    return {"prediction": "Normal", "confidence": 0.9, "gradcam_image": b"heatmap"}
+
+                with patch("diagnostics.tasks.run_inference", side_effect=finish_inference):
+                    process_scan_task(self.scan.pk)
+                upload.assert_not_called()
+                self.diagnosis.refresh_from_db()
+                self.assertEqual(self.diagnosis.detection_result, "Pending")
+                self.assertEqual(self.diagnosis.gradcam_image_path, "heatmap.png")
+                self.patient.refresh_from_db()
+                self.assertIsNone(self.patient.last_scan_date)

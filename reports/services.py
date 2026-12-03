@@ -9,7 +9,7 @@ from patients.models import Patient
 
 def generate_clinical_pdf(scan_id: int) -> bytes:
     """Generate a clinical report PDF for a single scan/diagnosis."""
-    scan = Scan.objects.select_related('patient', 'diagnosis').get(id=scan_id)
+    scan = Scan.objects.select_related('patient', 'diagnosis').get(id=scan_id, patient__is_active=True)
     patient = scan.patient
     diagnosis = scan.diagnosis
 
@@ -85,27 +85,19 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
     ).count()
 
     total_scans = Scan.objects.filter(
+        patient__is_active=True,
         upload_timestamp__date__gte=start_date,
         upload_timestamp__date__lte=end_date,
     ).count()
 
-    positive = Diagnosis.objects.filter(
-        detection_result='Positive',
+    diagnoses = Diagnosis.objects.filter(
+        scan__patient__is_active=True,
         created_at__date__gte=start_date,
         created_at__date__lte=end_date,
-    ).count()
-
-    negative = Diagnosis.objects.filter(
-        detection_result='Negative',
-        created_at__date__gte=start_date,
-        created_at__date__lte=end_date,
-    ).count()
-
-    pending = Diagnosis.objects.filter(
-        detection_result='Pending',
-        created_at__date__gte=start_date,
-        created_at__date__lte=end_date,
-    ).count()
+    )
+    positive = diagnoses.filter(detection_result="Positive").count()
+    negative = diagnoses.filter(detection_result="Negative").count()
+    pending = diagnoses.filter(detection_result="Pending").count()
 
     # Section: Summary Statistics
     p.setFont("Helvetica-Bold", 14)
