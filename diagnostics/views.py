@@ -7,9 +7,9 @@ from rest_framework.parsers import MultiPartParser
 import uuid
 
 from patients.models import Patient
-from .models import Scan, Diagnosis
+from .models import Scan, Diagnosis, PendingScanFileDeletion
 from storage.service import upload_file
-from .tasks import process_scan_task
+from .tasks import cleanup_scan_files, process_scan_task
 from audit.service import log_action
 
 class CanRunDiagnosis(BasePermission):
@@ -104,7 +104,12 @@ class ScanUploadView(views.APIView):
             )
 
         # 3. Trigger Async Celery Task
-        queue_diagnosis(scan.id)
+        if not queue_diagnosis(scan.id):
+            return Response({
+                "scan_id": scan.id,
+                "status": "Failed",
+                "message": "Scan saved. Diagnosis could not be scheduled. Retry this scan.",
+            }, status=status.HTTP_201_CREATED)
 
         return Response({
             "message": "Scan uploaded successfully. Inference is running in the background.",
@@ -128,6 +133,13 @@ class ScanResultView(views.APIView):
                 Patient.objects.select_for_update(of=("self",)), scans__pk=scan_id, is_active=True
             )
             scan = get_object_or_404(patient.scans, pk=scan_id)
+            diagnosis = getattr(scan, "diagnosis", None)
+            paths = [path for path in (scan.image_path, getattr(diagnosis, "gradcam_image_path", "")) if path]
+            if paths:
+                PendingScanFileDeletion.objects.bulk_create(
+                    [PendingScanFileDeletion(path=path) for path in paths], ignore_conflicts=True
+                )
+                transaction.on_commit(lambda: cleanup_scan_files.delay(paths), robust=True)
             scan.delete()
             patient.refresh_scan_summary()
             log_action(user=request.user, action="scan_deleted", target_object=f"Scan:{scan_id}")

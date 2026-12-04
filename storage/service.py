@@ -100,7 +100,7 @@ def get_signed_url(bucket: str, path: str, expires_in: int = 3600) -> str:
     return ""
 
 
-def delete_file(bucket: str, path: str) -> None:
+def delete_file(bucket: str, path: str, *, raise_on_error: bool = False) -> None:
     """
     Delete a file from the specified Supabase Storage bucket.
     """
@@ -112,4 +112,5 @@ def delete_file(bucket: str, path: str) -> None:
         client.storage.from_(bucket).remove([path])
     except Exception:
         _client = None
-
+        if raise_on_error:
+            raise

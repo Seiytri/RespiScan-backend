@@ -154,6 +154,12 @@ CSRF_TRUSTED_ORIGINS = [FRONTEND_URL]
 # Celery
 CELERY_BROKER_URL = env('REDIS_URL', default='redis://localhost:6379/0')
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL
+CELERY_BEAT_SCHEDULE = {
+    "retry-scan-file-cleanup": {
+        "task": "diagnostics.tasks.cleanup_scan_files",
+        "schedule": 300.0,
+    },
+}
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_TASK_ALWAYS_EAGER = env.bool('CELERY_EAGER', default=False)

@@ -5,8 +5,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from unittest.mock import patch, MagicMock
 
 from patients.models import Patient
-from .models import Scan, Diagnosis
-from .tasks import process_scan_task
+from .models import Scan, Diagnosis, PendingScanFileDeletion
+from .tasks import cleanup_scan_files, process_scan_task
 
 User = get_user_model()
 
@@ -53,6 +53,19 @@ class ScanUploadTestCase(TestCase):
         mock_upload_file.assert_called_once()
         mock_task_delay.assert_called_once_with(scan_id)
 
+    @patch("diagnostics.views.process_scan_task.delay", side_effect=RuntimeError("broker unavailable"))
+    @patch("diagnostics.views.upload_file")
+    def test_broker_failure_returns_saved_scan_for_retry(self, upload, dispatch):
+        file = SimpleUploadedFile("test.png", b"image", content_type="image/png")
+        response = self.client.post(self.url, {"file": file, "patient_id": self.patient.pk})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], "Failed")
+        scan = Scan.objects.get(pk=response.data["scan_id"])
+        self.assertEqual(scan.diagnosis.detection_result, "Failed")
+        with patch("diagnostics.views.process_scan_task.delay"):
+            self.assertEqual(self.client.post(reverse("scan-retry", args=[scan.pk])).status_code, 202)
+        self.assertEqual(self.patient.scans.count(), 1)
+
     @patch('diagnostics.tasks.get_signed_url')
     @patch('diagnostics.tasks.requests.get')
     @patch('diagnostics.tasks.run_inference')
@@ -78,7 +91,7 @@ class ScanUploadTestCase(TestCase):
         mock_requests_get.return_value = mock_response
 
         mock_run_inference.return_value = {
-            "prediction": "Positive",
+            "prediction": "Pneumonia-Bacterial",
             "confidence": 0.95,
             "gradcam_image": b"fake_heatmap_bytes"
         }
@@ -295,3 +308,35 @@ class PatientScanAccessTests(TestCase):
             self.assertEqual(self.client.delete(reverse("scan-result", args=[scan.pk])).status_code, 204)
             self.patient.refresh_from_db()
             self.assertEqual((self.patient.last_scan_date, self.patient.status), (date, result))
+
+    @patch("diagnostics.tasks.upload_file")
+    @patch("diagnostics.tasks.run_inference")
+    @patch("diagnostics.tasks.requests.get")
+    @patch("diagnostics.tasks.get_signed_url", return_value="https://example.invalid/image")
+    def test_only_model_labels_produce_findings(self, sign, fetch, infer, upload):
+        for label, expected in [(None, "Failed"), ("Unknown", "Failed"), ("Pending", "Failed"), ("Normal", "Negative")]:
+            with self.subTest(label=label):
+                Diagnosis.objects.filter(pk=self.diagnosis.pk).update(detection_result="Pending")
+                infer.return_value = {"prediction": label} if label else {}
+                process_scan_task(self.scan.pk)
+                self.diagnosis.refresh_from_db()
+                self.assertEqual(self.diagnosis.detection_result, expected)
+        upload.assert_not_called()
+
+    @patch("diagnostics.views.cleanup_scan_files.delay")
+    @patch("diagnostics.tasks.delete_file")
+    def test_deleted_scan_files_survive_storage_failure_for_retry(self, remove, dispatch):
+        self.user.role = "admin"
+        self.user.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.delete(reverse("scan-result", args=[self.scan.pk]))
+            dispatch.assert_not_called()
+        self.assertEqual(response.status_code, 204)
+        dispatch.assert_called_once_with(["scan.png", "heatmap.png"])
+        remove.side_effect = [RuntimeError("storage unavailable"), None]
+        cleanup_scan_files()
+        self.assertEqual(list(PendingScanFileDeletion.objects.values_list("path", flat=True)), ["scan.png"])
+        remove.side_effect = None
+        cleanup_scan_files()
+        remove.assert_called_with("respiscan-scans", "scan.png", raise_on_error=True)
+        self.assertFalse(PendingScanFileDeletion.objects.exists())

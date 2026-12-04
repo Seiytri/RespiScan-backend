@@ -157,7 +157,7 @@ Configure these in the `.env` file at the project root:
 | `DEBUG`                    | Enable Django debug mode                                          | `True`                                                |
 | `SECRET_KEY`               | Django secret key (replace in production)                         | `django-insecure-example-secret-key-replace-in-prod`  |
 | `ALLOWED_HOSTS`            | Comma-separated list of allowed hostnames                         | `localhost,127.0.0.1`                                 |
-| `DATABASE_URL`             | Database connection string (optional; defaults to SQLite)         | `sqlite:///db.sqlite3`                                |
+| `DATABASE_URL`             | Required database connection string         | `sqlite:///db.sqlite3`                                |
 | `SUPABASE_URL`             | Supabase project URL                                              | `https://your-project.supabase.co`                    |
 | `SUPABASE_SERVICE_ROLE_KEY`| Supabase service role key (server-side only, never expose)        | `your-supabase-service-role-key`                      |
 | `INFERENCE_API_URL`        | URL of the model-serving inference endpoint                       | `https://your-endpoint.ngrok-free.dev`                |
@@ -167,7 +167,7 @@ Configure these in the `.env` file at the project root:
 | `FRONTEND_URL`             | Frontend origin for CORS and email links                          | `http://localhost:3000`                                |
 | `REDIS_URL`                | Redis connection URL for Celery broker                            | `redis://localhost:6379/0`                             |
 
-> **Note on DATABASE_URL:** If you omit this variable, Django defaults to an SQLite database at `<project_root>/db.sqlite3` using an absolute path. If you provide a custom value, use an absolute path (e.g. `sqlite:////home/user/project/db.sqlite3` with four slashes) to avoid working-directory issues.
+> Set DATABASE_URL explicitly. The development example selects SQLite. Use an absolute SQLite path if launching Django from different working directories.
 
 ## Project Structure
 
@@ -430,9 +430,10 @@ This creates 50 patients with randomized Filipino demographics and 2 to 5 scans 
 
 ## Development Notes
 
-- **Database path:** The default database is stored at `<project_root>/db.sqlite3` using an absolute path derived from `BASE_DIR`. If you set `DATABASE_URL` in `.env`, use an absolute path to avoid the database resolving to different locations depending on your working directory.
+- **Database path:** Local development reads the SQLite path from DATABASE_URL.
 - **CORS:** `django-cors-headers` is installed and the frontend origin (`FRONTEND_URL`) should be added to the allowed origins in production.
 - **Soft deletes:** The `EmployeeViewSet.perform_destroy()` method deactivates accounts rather than permanently deleting them, preserving audit history.
 - **Supabase credentials:** The service role key is used server-side only. It must never appear in API responses, logs, or frontend code.
 - **Email:** In development, emails are printed to the console via `django.core.mail.backends.console.EmailBackend`. For production, configure the Resend API key.
-- **PostgreSQL:** Production deployments can switch to PostgreSQL by setting `DATABASE_URL` to a Postgres connection string (e.g. `postgres://user:pass@host:5432/dbname`). The `psycopg2-binary` driver is already included in the requirements.
+- **Production PostgreSQL setup.** Before deploying with DEBUG=False, set DATABASE_URL to the Supabase PostgreSQL connection string with an explicit sslmode of require, verify-ca, or verify-full. Set RESPISCAN_DB_HOST and RESPISCAN_DB_NAME to the exact host and database name in that URL. Configure the same environment for Django, Celery workers, and Celery Beat.
+- **Rollout.** Run Django migrations using the migration connection for the same project and application schema before restarting the web service and workers. Ensure the runtime role can select, insert, and delete rows in diagnostics_pendingscanfiledeletion and use its sequence. Start one scheduler with `celery -A respiscan beat` alongside the worker. It retries pending Storage deletions every five minutes.

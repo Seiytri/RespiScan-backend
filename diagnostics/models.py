@@ -3,6 +3,10 @@ from django.conf import settings
 from patients.models import Patient
 
 
+class PendingScanFileDeletion(models.Model):
+    path = models.CharField(max_length=512, unique=True)
+
+
 class ScanQuerySet(models.QuerySet):
     def for_active_patients(self):
         return self.filter(patient__is_active=True)
