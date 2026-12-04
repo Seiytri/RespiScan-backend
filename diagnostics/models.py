@@ -2,7 +2,15 @@ from django.db import models
 from django.conf import settings
 from patients.models import Patient
 
+
+class ScanQuerySet(models.QuerySet):
+    def for_active_patients(self):
+        return self.filter(patient__is_active=True)
+
+
 class Scan(models.Model):
+    objects = ScanQuerySet.as_manager()
+
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='scans')
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='uploaded_scans')
     image_path = models.CharField(max_length=512, help_text="Path in Supabase Storage")

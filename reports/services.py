@@ -9,7 +9,7 @@ from patients.models import Patient
 
 def generate_clinical_pdf(scan_id: int) -> bytes:
     """Generate a clinical report PDF for a single scan/diagnosis."""
-    scan = Scan.objects.select_related('patient', 'diagnosis').get(id=scan_id, patient__is_active=True)
+    scan = Scan.objects.for_active_patients().select_related('patient', 'diagnosis').get(id=scan_id)
     patient = scan.patient
     diagnosis = scan.diagnosis
 
@@ -84,8 +84,7 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
         created_at__date__lte=end_date,
     ).count()
 
-    total_scans = Scan.objects.filter(
-        patient__is_active=True,
+    total_scans = Scan.objects.for_active_patients().filter(
         upload_timestamp__date__gte=start_date,
         upload_timestamp__date__lte=end_date,
     ).count()

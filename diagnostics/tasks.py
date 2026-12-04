@@ -19,7 +19,7 @@ def process_scan_task(scan_id: int):
     4. Updates the Diagnosis model.
     """
     try:
-        scan = Scan.objects.get(id=scan_id, patient__is_active=True, diagnosis__isnull=False)
+        scan = Scan.objects.for_active_patients().get(id=scan_id, diagnosis__isnull=False)
     except Scan.DoesNotExist:
         return
 

@@ -45,7 +45,7 @@ class EmployeePasswordTests(APITestCase):
                 self.assertIn('password', response.data)
 
     def test_valid_password_authenticates_across_admin_edits(self):
-        original = token_urlsafe(24)
+        original = f' {token_urlsafe(24)} '
         response = self.client.post(reverse('employee-list'), {
             'username': 'employee', 'password': original,
         }, format='json')
@@ -59,10 +59,32 @@ class EmployeePasswordTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('password', response.data)
         self.assertIsNotNone(authenticate(username='employee', password=original))
+        self.assertIsNone(authenticate(username='employee', password=original.strip()))
 
-        replacement = token_urlsafe(24)
+        replacement = f' {token_urlsafe(24)} '
         response = self.client.patch(detail, {'password': replacement}, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('password', response.data)
         self.assertIsNotNone(authenticate(username='employee', password=replacement))
+        self.assertIsNone(authenticate(username='employee', password=replacement.strip()))
         self.assertIsNone(authenticate(username='employee', password=original))
+
+
+class SignupLoginPasswordTests(APITestCase):
+    def test_login_requires_exact_signup_password_after_activation(self):
+        password = f' {token_urlsafe(24)} '
+        credentials = {'username': 'newemployee', 'password': password}
+        response = self.client.post(reverse('signup'), credentials, format='json')
+        self.assertEqual(response.status_code, 201)
+        user = get_user_model().objects.get(username=credentials['username'])
+        self.assertTrue(user.check_password(password))
+        user.is_active = True
+        user.save(update_fields=['is_active'])
+
+        response = self.client.post(reverse('login'), {
+            **credentials, 'password': password.strip(),
+        }, format='json')
+        self.assertEqual(response.status_code, 401)
+        response = self.client.post(reverse('login'), credentials, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['id'], user.pk)

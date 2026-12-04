@@ -125,7 +125,7 @@ class ScanResultView(views.APIView):
 
     def get(self, request, scan_id):
         try:
-            scan = Scan.objects.get(id=scan_id, patient__is_active=True)
+            scan = Scan.objects.for_active_patients().get(id=scan_id)
             diagnosis = scan.diagnosis
         except (Scan.DoesNotExist, Diagnosis.DoesNotExist):
             return Response({"error": "Scan not found"}, status=status.HTTP_404_NOT_FOUND)
@@ -170,7 +170,7 @@ class ScanListView(generics.ListAPIView):
     Lists all past scans, searchable by patient name, filterable.
     """
     permission_classes = [IsAuthenticated]
-    queryset = Scan.objects.filter(patient__is_active=True).order_by('-upload_timestamp')
+    queryset = Scan.objects.for_active_patients().order_by('-upload_timestamp')
     serializer_class = ScanSerializer
     pagination_class = StandardResultsSetPagination
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
@@ -196,7 +196,7 @@ class ScanImageView(views.APIView):
 
     def get(self, request, scan_id):
         try:
-            scan = Scan.objects.get(id=scan_id, patient__is_active=True)
+            scan = Scan.objects.for_active_patients().get(id=scan_id)
         except Scan.DoesNotExist:
             raise Http404("Scan not found")
         if not scan.image_path:

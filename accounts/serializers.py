@@ -29,7 +29,7 @@ class UserSerializer(serializers.ModelSerializer):
 
 class EmployeeSerializer(serializers.ModelSerializer):
     """Full serializer for admin CRUD on employee accounts."""
-    password = serializers.CharField(write_only=True, required=False)
+    password = serializers.CharField(write_only=True, required=False, trim_whitespace=False)
     avatar_url = serializers.SerializerMethodField()
 
     class Meta:
@@ -88,7 +88,7 @@ class EmployeeSerializer(serializers.ModelSerializer):
         return instance
 
 class SignupSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
 
     class Meta:
         model = User
@@ -109,7 +109,7 @@ class SignupSerializer(serializers.ModelSerializer):
 
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField()
-    password = serializers.CharField(write_only=True)
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
     role = serializers.ChoiceField(
         choices=User.ROLE_CHOICES,
         required=False,
