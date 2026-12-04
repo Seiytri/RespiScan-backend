@@ -6,6 +6,16 @@ from rest_framework.test import APITestCase
 
 
 class AccountRoleTests(APITestCase):
+    def test_enrolled_account_still_needs_an_authenticator_code(self):
+        from django_otp.plugins.otp_totp.models import TOTPDevice
+
+        password = token_urlsafe(24)
+        user = get_user_model().objects.create_user(username="enrolled", password=password)
+        TOTPDevice.objects.create(user=user, confirmed=True)
+        response = self.client.post(reverse("login"), {"username": user.username, "password": password})
+        self.assertTrue(response.data["otp_required"])
+        self.assertNotIn("_auth_user_id", self.client.session)
+
     def test_only_admin_can_list_accounts_even_with_django_staff_flag(self):
         for role, expected in [("admin", 200), ("radiologist", 403), ("staff", 403)]:
             with self.subTest(role=role):
@@ -88,3 +98,28 @@ class SignupLoginPasswordTests(APITestCase):
         response = self.client.post(reverse('login'), credentials, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['id'], user.pk)
+
+    def test_signup_change_and_reset_reject_weak_passwords(self):
+        User = get_user_model()
+        weak = "123"
+        response = self.client.post(reverse("signup"), {"username": "rejected", "password": weak})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("password", response.data)
+        old = token_urlsafe(24)
+        target = User.objects.create_user(username="target", password=old)
+        self.client.force_authenticate(target)
+        url = reverse("change-password")
+        response = self.client.patch(url, {"current_password": old, "new_password": weak}, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("new_password", response.data)
+        changed = token_urlsafe(24)
+        self.assertEqual(self.client.patch(url, {"current_password": old, "new_password": changed}, format="json").status_code, 200)
+        self.client.force_authenticate(User.objects.create_user(username="admin", role="admin"))
+        url = reverse("employee-reset-password", args=[target.pk])
+        self.assertEqual(self.client.post(url, {"password": weak}).status_code, 400)
+        target.refresh_from_db()
+        self.assertTrue(target.check_password(changed))
+        replacement = token_urlsafe(24)
+        self.assertEqual(self.client.post(url, {"password": replacement}).status_code, 200)
+        target.refresh_from_db()
+        self.assertTrue(target.check_password(replacement))

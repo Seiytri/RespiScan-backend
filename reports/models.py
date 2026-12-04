@@ -16,6 +16,7 @@ class Report(models.Model):
     )
     title = models.CharField(max_length=255)
     report_type = models.CharField(max_length=20, choices=REPORT_TYPES)
+    original_pdf = models.BinaryField(null=True, editable=False)
     file_path = models.CharField(
         max_length=512, blank=True,
         help_text="Path to report file in Supabase or local storage",

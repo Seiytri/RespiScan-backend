@@ -9,50 +9,38 @@ from patients.models import Patient
 
 def generate_clinical_pdf(scan_id: int) -> bytes:
     """Generate a clinical report PDF for a single scan/diagnosis."""
-    scan = Scan.objects.for_active_patients().select_related('patient', 'diagnosis').get(id=scan_id)
-    patient = scan.patient
-    diagnosis = scan.diagnosis
+    from xml.sax.saxutils import escape
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate
+
+    scan = Scan.objects.for_active_patients().select_related("patient", "diagnosis").get(id=scan_id)
+    diagnosis = getattr(scan, "diagnosis", None)
+    styles = getSampleStyleSheet()
+    body = [Paragraph("RespiScan Clinical Report", styles["Title"])]
+    fields = [
+        ("Patient Name", scan.patient.name),
+        ("Patient ID", scan.patient.patient_id),
+        ("Age", scan.patient.age),
+        ("Gender", scan.patient.gender),
+        ("Upload Date", scan.upload_timestamp.strftime("%Y-%m-%d %H:%M")),
+        ("Filename", scan.original_filename),
+        ("AI Finding", diagnosis.detection_result if diagnosis else "Unavailable"),
+        ("Confidence", diagnosis.model_confidence if diagnosis else None),
+    ]
+    for label, value in fields:
+        text = escape(str(value)) if value is not None else "Unavailable"
+        body.append(Paragraph(f"<b>{label}:</b> {text}", styles["BodyText"]))
+    body.append(Paragraph("Radiologist Notes", styles["Heading2"]))
+    notes = diagnosis.radiologist_notes if diagnosis else ""
+    if notes:
+        body.append(Paragraph("<br/>".join(escape(line) for line in notes.splitlines()), styles["BodyText"]))
 
     buffer = io.BytesIO()
-    p = canvas.Canvas(buffer, pagesize=letter)
-
-    p.setFont("Helvetica-Bold", 16)
-    p.drawString(100, 750, "RespiScan Clinical Report")
-
-    p.setFont("Helvetica", 12)
-
-    name = patient.name if patient else "N/A"
-    pid = patient.patient_id if patient else "N/A"
-    age = patient.age if patient else "N/A"
-    gender = patient.gender if patient else "N/A"
-
-    p.drawString(100, 710, f"Patient Name: {name}")
-    p.drawString(100, 690, f"Patient ID: {pid}")
-    p.drawString(100, 670, f"Age: {age}")
-    p.drawString(100, 650, f"Gender: {gender}")
-
-    p.drawString(100, 610, f"Upload Date: {scan.upload_timestamp.strftime('%Y-%m-%d %H:%M')}")
-    p.drawString(100, 590, f"Filename: {scan.original_filename}")
-
-    det_result = diagnosis.detection_result if diagnosis else "N/A"
-    conf = diagnosis.model_confidence if diagnosis else "N/A"
-    notes = diagnosis.radiologist_notes if diagnosis else ""
-
-    p.drawString(100, 550, f"Diagnosis Result: {det_result}")
-    p.drawString(100, 530, f"Confidence: {conf}")
-
-    if notes:
-        p.drawString(100, 490, "Radiologist Notes:")
-        p.drawString(100, 470, notes[:80])
-
-    p.showPage()
-    p.save()
-
-    buffer.seek(0)
-    return buffer.read()
+    SimpleDocTemplate(buffer, pagesize=letter, title="RespiScan Clinical Report").build(body)
+    return buffer.getvalue()
 
 
-def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
+def generate_analytics_pdf(start_date: date, end_date: date, config=None) -> bytes:
     """
     Generate an analytics summary PDF for a given date range.
     Aggregates patient, scan, and diagnosis stats.
@@ -84,10 +72,10 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
         created_at__date__lte=end_date,
     ).count()
 
-    total_scans = Scan.objects.for_active_patients().filter(
+    scans = Scan.objects.for_active_patients().filter(
         upload_timestamp__date__gte=start_date,
         upload_timestamp__date__lte=end_date,
-    ).count()
+    )
 
     diagnoses = Diagnosis.objects.filter(
         scan__patient__is_active=True,
@@ -107,7 +95,7 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
     stats = [
         ("Total Registered Patients", str(total_patients)),
         ("New Patients (This Period)", str(new_patients)),
-        ("CXR Scans Processed", str(total_scans)),
+        ("CXR Scans Processed", str(scans.count())),
         ("Positive Detections", str(positive)),
         ("Negative Results", str(negative)),
         ("Pending Diagnoses", str(pending)),
@@ -131,10 +119,62 @@ def generate_analytics_pdf(start_date: date, end_date: date) -> bytes:
         rate = (positive / total_diagnosed) * 100
         p.drawString(80, y, f"Positive Rate: {rate:.1f}%")
         y -= 20
-        p.drawString(80, y, f"Out of {total_diagnosed} completed diagnoses")
+        p.drawString(80, y, f"Completed diagnoses: {total_diagnosed}")
     else:
         p.drawString(80, y, "No completed diagnoses in this period.")
     y -= 40
+
+    from django.db.models import Avg, Count
+    from django.db.models.functions import TruncMonth
+
+    if config is None:
+        config = {'demo': True, 'trends': True, 'ai': True}
+
+    def line(text, heading=False):
+        nonlocal y
+        if y < (110 if heading else 70):
+            p.showPage()
+            y = height - 60
+        p.setFont("Helvetica-Bold" if heading else "Helvetica", 14 if heading else 11)
+        p.drawString(60 if heading else 80, y, text)
+        y -= 25 if heading else 18
+
+    if config.get('demo'):
+        line("Demographics (Age & Gender)", heading=True)
+        patients = Patient.objects.filter(pk__in=scans.values('patient_id'))
+        average_age = patients.aggregate(age=Avg('age'))['age']
+        line(f"Average age of scanned patients: {average_age:.1f}" if average_age is not None
+             else "Average age of scanned patients: unavailable")
+        for row in patients.values('gender').annotate(total=Count('pk')).order_by('gender'):
+            line(f"{row['gender'] or 'Unspecified gender'}: {row['total']}")
+        y -= 10
+
+    if config.get('trends'):
+        line("Monthly Trends & Growth", heading=True)
+        monthly = (scans.annotate(month=TruncMonth('upload_timestamp')).values('month')
+                   .annotate(total=Count('pk')).order_by('month'))
+        previous_month = previous_total = None
+        for row in monthly:
+            month, total = row['month'], row['total']
+            month_index = month.year * 12 + month.month
+            growth = ""
+            if previous_month == month_index - 1:
+                growth = f" ({(total / previous_total - 1):+.1%} vs previous month)"
+            line(f"{month:%b %Y} scans: {total}{growth}")
+            previous_month, previous_total = month_index, total
+        if previous_month is None:
+            line("No scans in this period.")
+        y -= 10
+
+    if config.get('ai'):
+        line("AI Confidence Scores", heading=True)
+        confidence = diagnoses.filter(detection_result__in=['Positive', 'Negative']).aggregate(
+            mean=Avg('model_confidence'), count=Count('model_confidence'))
+        if confidence['count']:
+            line(f"Mean confidence: {confidence['mean']:.1%}")
+            line(f"Scored diagnoses: {confidence['count']}")
+        else:
+            line("No scored diagnoses in this period.")
 
     # Footer
     p.setFont("Helvetica-Oblique", 9)

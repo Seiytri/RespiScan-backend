@@ -44,5 +44,12 @@ class Patient(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def refresh_scan_summary(self):
+        scans = self.scans.order_by("-upload_timestamp", "-pk")
+        self.last_scan_date = scans.values_list("upload_timestamp", flat=True).first()
+        findings = scans.filter(diagnosis__detection_result__in=["Positive", "Negative"])
+        self.status = findings.values_list("diagnosis__detection_result", flat=True).first() or "Pending"
+        self.save(update_fields=["last_scan_date", "status", "updated_at"])
+
     def __str__(self):
         return f"{self.name} ({self.patient_id})"

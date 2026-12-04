@@ -17,6 +17,33 @@ class CanRunDiagnosis(BasePermission):
         return request.user.is_authenticated and request.user.role == 'radiologist' and not request.user.is_admin
 
 
+def queue_diagnosis(scan_id):
+    try:
+        process_scan_task.delay(scan_id)
+        return True
+    except Exception:
+        Diagnosis.objects.filter(scan_id=scan_id, detection_result="Pending").update(detection_result="Failed")
+        return False
+
+
+class RetryDiagnosisView(views.APIView):
+    permission_classes = [CanRunDiagnosis]
+
+    def post(self, request, scan_id):
+        with transaction.atomic():
+            diagnosis = get_object_or_404(
+                Diagnosis.objects.select_related("scan__patient").select_for_update(),
+                scan_id=scan_id, scan__patient__is_active=True,
+            )
+            if diagnosis.detection_result != "Failed":
+                return Response({"detail": "Only failed diagnoses can be retried."}, status=409)
+            diagnosis.detection_result = "Pending"
+            diagnosis.save(update_fields=["detection_result", "updated_at"])
+        if not queue_diagnosis(scan_id):
+            return Response({"detail": "Unable to schedule diagnosis."}, status=503)
+        return Response({"scan_id": scan_id}, status=202)
+
+
 class ScanUploadView(views.APIView):
     """
     Handles chest X-ray uploads.
@@ -66,6 +93,8 @@ class ScanUploadView(views.APIView):
                 created_by=request.user
             )
 
+            patient.refresh_scan_summary()
+
             # Log the sensitive action
             log_action(
                 user=request.user,
@@ -75,7 +104,7 @@ class ScanUploadView(views.APIView):
             )
 
         # 3. Trigger Async Celery Task
-        process_scan_task.delay(scan.id)
+        queue_diagnosis(scan.id)
 
         return Response({
             "message": "Scan uploaded successfully. Inference is running in the background.",
@@ -100,10 +129,7 @@ class ScanResultView(views.APIView):
             )
             scan = get_object_or_404(patient.scans, pk=scan_id)
             scan.delete()
-            latest = patient.scans.filter(diagnosis__detection_result__in=["Positive", "Negative"]).select_related("diagnosis").order_by("-upload_timestamp").first()
-            patient.last_scan_date = latest.upload_timestamp if latest else None
-            patient.status = latest.diagnosis.detection_result if latest else "Pending"
-            patient.save(update_fields=["last_scan_date", "status", "updated_at"])
+            patient.refresh_scan_summary()
             log_action(user=request.user, action="scan_deleted", target_object=f"Scan:{scan_id}")
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -164,6 +190,12 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
 from .serializers import ScanSerializer
 from patients.views import StandardResultsSetPagination
+
+class ScanDetailView(generics.RetrieveAPIView):
+    permission_classes = [IsAuthenticated]
+    queryset = Scan.objects.for_active_patients().select_related("patient", "diagnosis")
+    serializer_class = ScanSerializer
+
 
 class ScanListView(generics.ListAPIView):
     """

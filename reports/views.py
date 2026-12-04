@@ -1,5 +1,7 @@
 from datetime import date, timedelta
 from django.http import HttpResponse
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -15,7 +17,8 @@ class ReportListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        reports = Report.objects.all().order_by('-generated_at')[:50]
+        reports = (Report.objects.defer('original_pdf').select_related('generated_by')
+                   .annotate(original_available=Q(original_pdf__isnull=False)).order_by('-generated_at')[:50])
         serializer = ReportSerializer(reports, many=True)
         return Response(serializer.data)
 
@@ -38,14 +41,19 @@ class ReportGenerateView(APIView):
         try:
             start_date = date.fromisoformat(start_str) if start_str else today - timedelta(days=30)
             end_date = date.fromisoformat(end_str) if end_str else today
-        except ValueError:
+        except (TypeError, ValueError):
             return Response(
                 {"error": "Invalid date format. Use YYYY-MM-DD."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Generate the PDF bytes
-        pdf_bytes = generate_analytics_pdf(start_date, end_date)
+        if end_date < start_date:
+            return Response({"error": "End date must be on or after start date."}, status=400)
+        config = request.data.get('config', {'demo': True, 'trends': True, 'ai': True})
+        if (not isinstance(config, dict) or set(config) - {'demo', 'trends', 'ai'}
+                or any(type(value) is not bool for value in config.values())):
+            return Response({"error": "Invalid report sections."}, status=400)
+        pdf_bytes = generate_analytics_pdf(start_date, end_date, config)
 
         # Save a Report record in the database
         title = f"Analytics Report — {start_date.strftime('%b %d')} to {end_date.strftime('%b %d, %Y')}"
@@ -55,10 +63,26 @@ class ReportGenerateView(APIView):
             date_range_start=start_date,
             date_range_end=end_date,
             generated_by=request.user,
-            file_path=f"reports/analytics_{start_date}_{end_date}.pdf",
+            original_pdf=pdf_bytes,
         )
 
         # Return the PDF as a downloadable response
-        response = HttpResponse(pdf_bytes, content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="respiscan_analytics_{start_date}_{end_date}.pdf"'
-        return response
+        return pdf_response(report)
+
+
+def pdf_response(report):
+    response = HttpResponse(bytes(report.original_pdf), content_type='application/pdf')
+    name = f'respiscan_analytics_{report.date_range_start}_{report.date_range_end}.pdf'
+    response['Content-Disposition'] = f'attachment; filename="{name}"'
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+class ReportDownloadView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        report = get_object_or_404(Report, pk=pk)
+        if report.original_pdf is None:
+            return Response({"error": "Original unavailable"}, status=404)
+        return pdf_response(report)

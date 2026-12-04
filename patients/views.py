@@ -98,7 +98,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
 
-        scans_qs = patient.scans.select_related('diagnosis', 'uploaded_by').order_by('-upload_timestamp')
+        scans_qs = patient.scans.select_related('diagnosis', 'uploaded_by').order_by('-upload_timestamp', '-pk')
         total_count = scans_qs.count()
         scans = scans_qs[offset:offset + limit]
 

@@ -8,6 +8,15 @@ from storage.service import get_signed_url
 
 User = get_user_model()
 
+def validate_new_password(password, user, field="password"):
+    if not isinstance(password, str) or not password:
+        raise serializers.ValidationError({field: ["A password is required."]})
+    try:
+        validate_password(password, user)
+    except ValidationError as exc:
+        raise serializers.ValidationError({field: exc.messages}) from exc
+
+
 class UserSerializer(serializers.ModelSerializer):
     avatar_url = serializers.SerializerMethodField()
 
@@ -59,10 +68,7 @@ class EmployeeSerializer(serializers.ModelSerializer):
             for field, value in attrs.items():
                 if field != 'password':
                     setattr(user, field, value)
-            try:
-                validate_password(attrs['password'], user)
-            except ValidationError as exc:
-                raise serializers.ValidationError({'password': exc.messages}) from exc
+            validate_new_password(attrs['password'], user)
         return attrs
 
     def create(self, validated_data):
@@ -93,6 +99,10 @@ class SignupSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['username', 'email', 'password', 'first_name', 'last_name']
+
+    def validate(self, attrs):
+        validate_new_password(attrs["password"], User(**attrs))
+        return attrs
 
     def create(self, validated_data):
         user = User.objects.create_user(

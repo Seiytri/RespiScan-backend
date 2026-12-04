@@ -1,3 +1,4 @@
+from .serializers import validate_new_password
 from django.contrib.auth import authenticate, login, logout, get_user_model
 from django.middleware.csrf import get_token
 from django.http import JsonResponse
@@ -254,6 +255,7 @@ class ChangePasswordView(views.APIView):
         if not user.check_password(current_password):
             return Response({"error": "Incorrect current password."}, status=status.HTTP_400_BAD_REQUEST)
             
+        validate_new_password(new_password, user, 'new_password')
         user.set_password(new_password)
         user.save()
         
@@ -404,12 +406,7 @@ class EmployeeViewSet(viewsets.ModelViewSet):
         """
         user = self.get_object()
         new_password = request.data.get('password')
-        if not new_password or len(str(new_password).strip()) < 8:
-            return Response(
-                {"error": "Password must be at least 8 characters long."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
+        validate_new_password(new_password, user)
         user.set_password(new_password)
         user.save()
 

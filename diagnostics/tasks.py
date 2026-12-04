@@ -24,16 +24,13 @@ def process_scan_task(scan_id: int):
         return
 
     # 1. Download the original image from Supabase (using a signed URL to fetch it securely)
-    signed_url = get_signed_url(bucket="respiscan-scans", path=scan.image_path)
-    if not signed_url:
-        return
-        
-    response = requests.get(signed_url, timeout=30)
-    response.raise_for_status()
-    image_bytes = response.content
-
-    # 2. Run inference
     try:
+        signed_url = get_signed_url(bucket="respiscan-scans", path=scan.image_path)
+        if not signed_url:
+            raise ValueError("Image unavailable")
+        response = requests.get(signed_url, timeout=30)
+        response.raise_for_status()
+        image_bytes = response.content
         result = run_inference(image_bytes)
     except Exception:
         result = None
@@ -44,7 +41,7 @@ def process_scan_task(scan_id: int):
         if patient is None:
             return
         diagnosis = Diagnosis.objects.filter(scan_id=scan_id).first()
-        if diagnosis is None:
+        if diagnosis is None or diagnosis.detection_result != "Pending":
             return
         if result is None:
             diagnosis.detection_result = "Failed"
@@ -57,12 +54,18 @@ def process_scan_task(scan_id: int):
             heatmap_bytes = result["gradcam_image"]
             # Generate a unique path for the heatmap
             gradcam_path = f"{scan.image_path}_heatmap_{uuid.uuid4().hex}.png"
-            upload_file(
-                bucket="respiscan-scans",
-                path=gradcam_path,
-                file_data=heatmap_bytes,
-                content_type="image/png"
-            )
+            try:
+                upload_file(
+                    bucket="respiscan-scans",
+                    path=gradcam_path,
+                    file_data=heatmap_bytes,
+                    content_type="image/png"
+                )
+            except Exception:
+                diagnosis.detection_result = "Failed"
+                diagnosis.save(update_fields=["detection_result", "updated_at"])
+                return
+
 
         # 4. Update Diagnosis
         raw_prediction = result.get("prediction", "Pending")
@@ -78,9 +81,4 @@ def process_scan_task(scan_id: int):
         diagnosis.gradcam_image_path = gradcam_path
         diagnosis.save(update_fields=["detection_result", "model_confidence", "gradcam_image_path", "updated_at"])
 
-        # Update patient latest scan info only if this scan is newer or equal (avoid out-of-order race conditions)
-        if patient.last_scan_date is None or scan.upload_timestamp >= patient.last_scan_date:
-            patient.last_scan_date = scan.upload_timestamp
-            if mapped_result in ['Positive', 'Negative']:
-                patient.status = mapped_result
-            patient.save(update_fields=['last_scan_date', 'status', 'updated_at'])
+        patient.refresh_scan_summary()

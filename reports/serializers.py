@@ -3,12 +3,13 @@ from .models import Report
 
 
 class ReportSerializer(serializers.ModelSerializer):
+    original_available = serializers.BooleanField(read_only=True)
     generated_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Report
         fields = [
-            'id', 'title', 'report_type', 'file_path',
+            'id', 'title', 'report_type', 'file_path', 'original_available',
             'date_range_start', 'date_range_end',
             'generated_by', 'generated_by_name', 'generated_at',
         ]

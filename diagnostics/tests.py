@@ -157,9 +157,34 @@ class PatientScanAccessTests(TestCase):
     def deactivate(self):
         Patient.objects.filter(pk=self.patient.pk).update(is_active=False)
 
+    def test_selected_scan_detail_for_each_role(self):
+        self.diagnosis.detection_result = "Positive"
+        self.diagnosis.radiologist_notes = "Saved clinical notes"
+        self.diagnosis.save()
+        newer = Scan.objects.create(patient=self.patient, file_size=1)
+        url = reverse("scan-detail", args=[self.scan.pk])
+        for role in ["admin", "staff", "radiologist"]:
+            with self.subTest(role=role):
+                self.user.role = role
+                self.user.save()
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                record = response.data
+                self.assertEqual(record["id"], self.scan.pk)
+                self.assertEqual(record["patient_id_code"], self.patient.patient_id)
+                self.assertEqual(record["patient_name"], self.patient.name)
+                self.assertEqual(record["original_image_url"], reverse("scan-image", args=[self.scan.pk]))
+                self.assertEqual(record["diagnosis"]["heatmap_image_url"], reverse("scan-heatmap", args=[self.scan.pk]))
+                self.assertEqual(record["diagnosis"]["detection_result"], "Positive")
+                self.assertEqual(record["diagnosis"]["radiologist_notes"], "Saved clinical notes")
+        self.assertIsNone(self.client.get(reverse("scan-detail", args=[newer.pk])).data["diagnosis"])
+        self.client.logout()
+        self.assertIn(self.client.get(url).status_code, [401, 403])
+
     @patch("diagnostics.views.get_signed_url", return_value="https://example.invalid/image")
     def test_patient_deactivation_removes_scan_from_read_endpoints(self, sign):
         endpoints = [
+            (reverse("scan-detail", args=[self.scan.pk]), 200),
             (reverse("scan-result", args=[self.scan.pk]), 200),
             (reverse("scan-export", args=[self.scan.pk]), 200),
             (reverse("scan-image", args=[self.scan.pk]), 302),
@@ -237,3 +262,36 @@ class PatientScanAccessTests(TestCase):
                 self.assertEqual(self.diagnosis.gradcam_image_path, "heatmap.png")
                 self.patient.refresh_from_db()
                 self.assertIsNone(self.patient.last_scan_date)
+
+    @patch("diagnostics.views.process_scan_task.delay")
+    def test_retry_requires_failed_scan_and_radiologist(self, dispatch):
+        self.diagnosis.detection_result = "Failed"
+        self.diagnosis.save()
+        url = reverse("scan-retry", args=[self.scan.pk])
+        for role in ["staff", "admin"]:
+            self.user.role = role
+            self.user.save()
+            self.assertEqual(self.client.post(url).status_code, 403)
+        self.user.role = "radiologist"
+        self.user.save()
+        self.assertEqual(self.client.post(url).status_code, 202)
+        self.assertEqual(self.client.post(url).status_code, 409)
+        dispatch.assert_called_once_with(self.scan.pk)
+        self.diagnosis.refresh_from_db()
+        self.assertEqual(self.diagnosis.detection_result, "Pending")
+        self.assertEqual(self.patient.scans.count(), 1)
+
+    def test_summary_uses_newest_scan_and_newest_definitive_result(self):
+        newer = Scan.objects.create(patient=self.patient, file_size=1)
+        Diagnosis.objects.create(scan=newer, detection_result="Failed")
+        self.diagnosis.detection_result = "Positive"
+        self.diagnosis.save()
+        self.patient.refresh_scan_summary()
+        self.assertEqual(self.patient.status, "Positive")
+        self.assertEqual(self.patient.last_scan_date, newer.upload_timestamp)
+        self.user.role = "admin"
+        self.user.save()
+        for scan, date, result in [(newer, self.scan.upload_timestamp, "Positive"), (self.scan, None, "Pending")]:
+            self.assertEqual(self.client.delete(reverse("scan-result", args=[scan.pk])).status_code, 204)
+            self.patient.refresh_from_db()
+            self.assertEqual((self.patient.last_scan_date, self.patient.status), (date, result))

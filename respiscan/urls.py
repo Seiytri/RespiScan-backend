@@ -1,7 +1,9 @@
 from django.contrib import admin
 from django.urls import path, include
+from audit.views import AuditExportView
 
 api_urlpatterns = [
+    path('audit/export/', AuditExportView.as_view(), name='audit-export'),
     path('auth/', include('accounts.urls')),
     path('patients/', include('patients.urls')),
     path('diagnostics/', include('diagnostics.urls')),
