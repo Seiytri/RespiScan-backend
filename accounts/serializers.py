@@ -121,7 +121,7 @@ class LoginSerializer(serializers.Serializer):
     username = serializers.CharField()
     password = serializers.CharField(write_only=True, trim_whitespace=False)
     role = serializers.ChoiceField(
-        choices=User.ROLE_CHOICES,
+        choices=(*User.ROLE_CHOICES, ('employee', 'Employee')),
         required=False,
         allow_null=True,
         help_text="Optional: if provided, the backend will reject login if the user's role does not match."

@@ -84,10 +84,10 @@ class LoginView(views.APIView):
             requested_role = serializer.validated_data.get('role')
             if requested_role:
                 user_role = 'admin' if user.is_admin else user.role
-                if user_role != requested_role:
-                    role_label = dict(User.ROLE_CHOICES)[requested_role]
+                allowed_roles = ('staff', 'radiologist') if requested_role == 'employee' else (requested_role,)
+                if user_role not in allowed_roles:
                     return Response(
-                        {'error': f'This account is not registered as an {role_label}.'},
+                        {'error': 'This account cannot sign in through the selected login.'},
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
